@@ -1,124 +1,125 @@
-# M365 Endpoints Service DB (FastAPI)
+# MS365 Endpoint Collector
 
-Microsoft 365 が公開している [endpoints.office.com](https://endpoints.office.com) の情報を取り込み、  
-**FQDN / IP プレフィックス** をシンプルな API として提供するサービスです。  
+[日本語](README.ja.md)
 
-ローカルブレークアウト(LBO) や FW/SD-WAN の制御リストとして利用できます。
+Microsoft 365 FQDNs and IP prefixes, in a form your firewall can read.
 
----
+Microsoft publishes the addresses used by Microsoft 365 through a
+[web service](https://learn.microsoft.com/microsoft-365/enterprise/microsoft-365-ip-web-service).
+This tool downloads that list, checks for a new version every hour, and serves it
+as JSON and as plain-text lists (EDL). Use it for local breakout, firewall, or
+SD-WAN rules.
 
-## 機能
+It is a single Python file and keeps only the latest list, in memory.
 
-- Microsoft 公開フィードから最新データを自動取得（`/refresh`）
-- FQDN / IP プレフィックスの一覧を JSON / EDL(text/plain) 形式で提供
-- FQDN → 同じエンドポイントセットの IP プレフィックスへのマッピング
-- ライブ DNS 解決 (A/AAAA)
+## Install
 
----
-
-## セットアップ
+Requires Python 3.10+ and HTTPS access to `endpoints.office.com`.
 
 ```bash
-# リポジトリ取得
-git clone <your-repo-url>
-cd service-db
-
-# 必要ライブラリ
-pip install -r requirements.txt
-
-# 起動
-python3 main.py
+git clone https://github.com/y-kzm/ms365-endpoint-collector.git
+cd ms365-endpoint-collector
+python3 -m venv .venv
+.venv/bin/pip install .
 ```
 
-> 既定では `0.0.0.0:8000` で起動します。  
-> Microsoft API は **ClientRequestId (GUID)** が必須です。起動時に自動生成されますが、  
-> 固定したい場合は環境変数で指定してください。  
-> 
-> ```bash
-> export CLIENT_REQUEST_ID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-> ```
+## Usage
 
----
-
-## API 一覧
-
-### 1. ヘルスチェック
-```
-GET /health
-```
-
-### 2. データ更新（最新バージョン取得）
-```
-POST /refresh?instance=Worldwide
-```
-
-### 3. 一覧取得
-```
-GET /endpoints?type=fqdn
-GET /endpoints?type=ipv4
-GET /endpoints?type=ipv6
-```
-
-例:
 ```bash
-curl -s "http://127.0.0.1:8000/endpoints?type=fqdn" | python3 -m json.tool
+.venv/bin/ms365-endpoint-collector
+curl http://localhost:8000/edl/ipv4
 ```
 
-### 4. EDL (機器連携用プレーンテキスト)
-```
-GET /edl/fqdn
-GET /edl/ipv4
-```
+| Option | Environment variable | Default | Description |
+|---|---|---|---|
+| `--instance` | `M365_INSTANCE` | `Worldwide` | Default instance: `Worldwide`, `China`, `USGovDoD`, `USGovGCCHigh`, `Germany` or `France` |
+| `--interval` | | `3600` | Seconds between update checks (min 60) |
+| `--client-request-id` | `CLIENT_REQUEST_ID` | random | GUID sent to Microsoft |
+| `--host` | `HOST` | `127.0.0.1` | Address to listen on |
+| `--port` | `PORT` | `8000` | Port to listen on |
+| `--log-level` | | `info` | `debug`, `info`, `warning` or `error` |
 
-### 5. FQDN → IP プレフィックス マッピング
-```
-GET /endpoints/map?fqdn=*.teams.microsoft.com
-```
+> [!WARNING]
+> The API has no authentication. If you listen on another address so that a
+> firewall can fetch the lists, limit who can reach the port. Anyone who can may
+> trigger updates and DNS lookups from this host.
 
-返り値例:
-```json
+## API
+
+| Endpoint | Returns |
+|---|---|
+| `GET /edl/{type}` | Plain text, one value per line |
+| `GET /endpoints?type={type}` | The same list as JSON. Page with `limit` and `offset` |
+| `GET /endpoints/map?fqdn=` | IP prefixes published together with an FQDN |
+| `GET /services` | Service names |
+| `GET /services/{service}/endpoints` | FQDNs and prefixes of one service. Narrow with `?type=` |
+| `GET /dns/resolve?fqdn=` | Current A/AAAA records, from this host's resolver |
+| `POST /refresh` | Checks for a new version now |
+| `GET /health` | List version, last successful check, and the current update error, if any |
+
+`{type}` is `fqdn`, `ipv4` or `ipv6`. Interactive docs are at `/docs`.
+
+Add `?instance=China` to read another instance. Load it first with
+`POST /refresh?instance=China`; it is then kept up to date until a restart.
+
+### Looking up a host name
+
+```console
+$ curl 'http://localhost:8000/endpoints/map?fqdn=contoso.sharepoint.com'
 {
-  "fqdn_query": "*.teams.microsoft.com",
+  "fqdn_query": "contoso.sharepoint.com",
   "instance": "Worldwide",
-  "version": "2025073100",
-  "matched_fqdns": [
-    "teams.microsoft.com",
-    "login.teams.microsoft.com"
-  ],
-  "ipv4_prefixes": [
-    "13.107.64.0/18",
-    "52.112.0.0/14"
-  ],
-  "ipv6_prefixes": [
-    "2603:1026::/48"
-  ]
+  "version": "2026113000",
+  "matched_fqdns": ["*.sharepoint.com"],
+  "ipv4_prefixes": ["104.146.128.0/17", "..."],
+  "ipv6_prefixes": ["2603:1061:1300::/40", "..."]
 }
 ```
 
-### 6. DNS 名前解決 (ライブ)
+The query can be a wildcard pattern such as `*.office.com`. Published names that
+match the query are used first. Published wildcards that cover it are used only if
+there are none. Microsoft publishes no IP prefixes for some FQDNs, such as those
+behind a CDN; the prefix lists are then empty.
+
+### When Microsoft cannot be reached
+
+The API keeps serving the previous list and retries every minute. Check
+`last_error` in `/health` to detect this. After a restart there is no previous
+list, so list requests return 503 until the first download succeeds. Make sure your
+firewall keeps its last good list in that case.
+
+## Run with systemd
+
+```bash
+sudo python3 -m venv /opt/ms365-endpoint-collector
+sudo /opt/ms365-endpoint-collector/bin/pip install .
+sudo cp ms365-endpoint-collector.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now ms365-endpoint-collector
 ```
-GET /dns/resolve?fqdn=outlook.office.com
+
+To change settings, run `sudo systemctl edit ms365-endpoint-collector`:
+
+```ini
+[Service]
+Environment=HOST=192.0.2.10 PORT=8000
 ```
 
-返り値例:
-```json
-{
-  "fqdn": "outlook.office.com",
-  "ipv4": ["40.101.74.2"],
-  "ipv6": ["2603:1036:402:400::2"]
-}
+Then restart it:
+
+```bash
+sudo systemctl restart ms365-endpoint-collector
 ```
 
----
+## Development
 
-## 注意点
+```bash
+.venv/bin/pip install -e '.[dev]'
+.venv/bin/ruff check .
+.venv/bin/ruff format --check .
+.venv/bin/pytest
+```
 
-- FQDN の中には **対応する IP プレフィックスが公開されていないもの** もあります  
-  （例: CDN 経由サービス）。その場合 `ipv4_prefixes` は空になります。
-- DB を作り直す場合は `m365_endpoints.db` を削除してから `/refresh` してください。
+## License
 
----
-
-## ライセンス
-
-MIT License
+[MIT](LICENSE). This project is not affiliated with Microsoft.

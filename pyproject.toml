@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ms365-endpoint-collector"
+version = "1.0.0"
+description = "Serve Microsoft 365 FQDNs and IP prefixes as JSON and plain-text lists (EDL)"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.10"
+keywords = ["microsoft-365", "office-365", "edl", "firewall", "sd-wan"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Topic :: System :: Networking :: Firewalls",
+]
+dependencies = ["fastapi>=0.115", "uvicorn>=0.30"]
+
+[project.optional-dependencies]
+dev = ["httpx2", "pytest", "ruff"]
+
+[project.scripts]
+ms365-endpoint-collector = "ms365_endpoint_collector:main"
+
+[project.urls]
+Repository = "https://github.com/y-kzm/ms365-endpoint-collector"
+
+[tool.setuptools]
+py-modules = ["ms365_endpoint_collector"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+extend-select = ["I", "UP", "B"]
